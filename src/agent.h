@@ -14,10 +14,17 @@ namespace agent_cpp {
 
 class Agent
 {
+  public:
+    using Generator =
+      std::function<common_chat_msg(const std::vector<common_chat_msg>&,
+                                    const std::vector<common_chat_tool>&,
+                                    const ResponseCallback&)>;
+
   private:
     std::vector<std::unique_ptr<Callback>> callbacks;
     std::string instructions;
     std::shared_ptr<Model> model;
+    Generator generator;
     std::vector<std::unique_ptr<Tool>> tools;
 
     // Helper to ensure system message with instructions is at the start
@@ -28,6 +35,15 @@ class Agent
           std::vector<std::unique_ptr<Tool>> tools,
           std::vector<std::unique_ptr<Callback>> callbacks = {},
           const std::string& instructions = "");
+
+    // Supply one assistant message per call. The generator owns streaming
+    // through the optional response callback. An empty generator throws
+    // ModelError.
+    static Agent with_generator(
+      Generator generate,
+      std::vector<std::unique_ptr<Tool>> tools,
+      std::vector<std::unique_ptr<Callback>> callbacks = {},
+      const std::string& instructions = "");
 
     // Run one turn of the agent loop
     // Assumes the latest user message is already in the messages vector
@@ -46,11 +62,11 @@ class Agent
         return instructions;
     }
 
-    // Get the model (for cache operations)
+    // Returns nullptr for agents created by with_generator().
     [[nodiscard]] Model* get_model() const { return model.get(); }
 
     // Load prompt cache from file, or create it if it doesn't exist
-    // Returns true on success, false on failure
+    // Returns false on failure or when using an application generator.
     bool load_or_create_cache(const std::string& cache_path);
 
   private:

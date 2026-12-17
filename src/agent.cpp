@@ -19,6 +19,20 @@ Agent::Agent(std::shared_ptr<Model> model,
 {
 }
 
+Agent
+Agent::with_generator(Generator generate,
+                      std::vector<std::unique_ptr<Tool>> tools,
+                      std::vector<std::unique_ptr<Callback>> callbacks,
+                      const std::string& instructions)
+{
+    if (!generate) {
+        throw ModelError("A generation function is required");
+    }
+    Agent agent(nullptr, std::move(tools), std::move(callbacks), instructions);
+    agent.generator = std::move(generate);
+    return agent;
+}
+
 void
 Agent::ensure_system_message(std::vector<common_chat_msg>& messages)
 {
@@ -64,7 +78,9 @@ Agent::run_loop(std::vector<common_chat_msg>& messages,
             cb->before_llm_call(messages);
         }
 
-        auto parsed_msg = model->generate(messages, tool_definitions, callback);
+        auto parsed_msg =
+          generator ? generator(messages, tool_definitions, callback)
+                    : model->generate(messages, tool_definitions, callback);
 
         for (const auto& cb : callbacks) {
             cb->after_llm_call(parsed_msg);
