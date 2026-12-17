@@ -178,6 +178,9 @@ if(AGENT_CPP_BUILD_TESTS)
     target_link_libraries(test_callbacks PRIVATE agent model ${LLAMA_COMMON_TARGET} llama)
     target_compile_features(test_callbacks PRIVATE cxx_std_17)
 
+    add_executable(test_generator tests/test_generator.cpp)
+    target_link_libraries(test_generator PRIVATE agent)
+
     add_executable(test_chat_parser tests/test_chat_parser.cpp)
     target_include_directories(test_chat_parser PRIVATE
         src
@@ -196,6 +199,7 @@ if(AGENT_CPP_BUILD_TESTS)
 
     add_test(NAME ToolTests COMMAND test_tool)
     add_test(NAME CallbacksTests COMMAND test_callbacks)
+    add_test(NAME GeneratorTests COMMAND test_generator)
     add_test(NAME GrammarTests COMMAND test_grammar)
     add_test(NAME LoraTests COMMAND test_lora)
     add_test(NAME ChatParserTests COMMAND test_chat_parser)
