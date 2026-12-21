@@ -51,6 +51,11 @@ struct ModelConfig
     std::vector<LoraAdapterConfig> loras;
 };
 
+/// Makes an id for a tool call whose output format carries none: 9 random
+/// alphanumeric characters, the form the Mistral chat templates insist on.
+std::string
+new_tool_call_id();
+
 /// Reads a GBNF file into a string for ModelConfig::grammar
 /// @throws ModelError if the file cannot be opened or is empty
 std::string

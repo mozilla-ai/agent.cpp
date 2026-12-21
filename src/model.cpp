@@ -10,8 +10,6 @@
 
 namespace agent_cpp {
 
-namespace {
-
 /// Makes an id for a tool call whose output format carries none: 9 random
 /// alphanumeric characters, the form the Mistral chat templates insist on.
 std::string
@@ -29,8 +27,6 @@ new_tool_call_id()
     }
     return id;
 }
-
-} // namespace
 
 std::string
 load_grammar_file(const std::string& grammar_path)

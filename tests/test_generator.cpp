@@ -98,6 +98,36 @@ TEST(generator_error)
     ASSERT_EQ(messages.size(), 1u);
 }
 
+TEST(generator_tool_call_without_id)
+{
+    std::vector<std::unique_ptr<Tool>> tools;
+    tools.push_back(std::make_unique<Echo>());
+
+    auto generate = [](const std::vector<common_chat_msg>& history,
+                       const std::vector<common_chat_tool>&,
+                       const ResponseCallback&) {
+        common_chat_msg reply;
+        reply.role = "assistant";
+        if (history.back().role == "user") {
+            reply.tool_calls.push_back({ "echo", R"({"word":"Hi"})", "" });
+        } else {
+            reply.content = "done";
+        }
+        return reply;
+    };
+    auto agent = Agent::with_generator(generate, std::move(tools));
+    std::vector<common_chat_msg> messages(1);
+    messages.front().role = "user";
+    messages.front().content = "Hi";
+    agent.run_loop(messages);
+
+    ASSERT_EQ(messages.size(), 4u);
+    const auto& call_id = messages[1].tool_calls.at(0).id;
+    ASSERT_EQ(call_id.size(), 9u);
+    ASSERT_EQ(messages[2].role, "tool");
+    ASSERT_EQ(messages[2].tool_call_id, call_id);
+}
+
 TEST(empty_generator)
 {
     try {
@@ -114,5 +144,6 @@ main()
 {
     RUN_TEST(generator_round_trip);
     RUN_TEST(generator_error);
+    RUN_TEST(generator_tool_call_without_id);
     RUN_TEST(empty_generator);
 }

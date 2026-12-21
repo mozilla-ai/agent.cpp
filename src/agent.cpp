@@ -81,6 +81,13 @@ Agent::run_loop(std::vector<common_chat_msg>& messages,
         auto parsed_msg =
           generator ? generator(messages, tool_definitions, callback)
                     : model->generate(messages, tool_definitions, callback);
+        // A tool result names the call it answers by its id, and some chat
+        // templates refuse to render a call or a result without one.
+        for (common_chat_tool_call& tool_call : parsed_msg.tool_calls) {
+            if (tool_call.id.empty()) {
+                tool_call.id = new_tool_call_id();
+            }
+        }
 
         for (const auto& cb : callbacks) {
             cb->after_llm_call(parsed_msg);
