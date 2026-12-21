@@ -1,5 +1,6 @@
 #include "agent.h"
 #include "error.h"
+#include "tool_call_id.h"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
