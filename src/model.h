@@ -199,7 +199,8 @@ class Model
                                      const ResponseCallback& callback = nullptr,
                                      common_chat_input* output = nullptr);
 
-    // Tokenize a prompt string into tokens
+    // Tokenize a prompt string into tokens, with the special tokens the
+    // vocabulary adds to a prompt (BOS)
     // Returns empty vector on failure
     std::vector<llama_token> tokenize(const std::string& prompt) const;
 

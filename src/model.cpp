@@ -209,21 +209,21 @@ std::vector<llama_token>
 Model::tokenize(const std::string& prompt) const
 {
     const llama_vocab* vocab = weights_->get_vocab();
-    // Use processed_tokens to determine if this is the first tokenization
-    // This is important for cache loading: even if KV cache memory is
-    // populated, we need IS_FIRST=true if we're tokenizing a full prompt from
-    // scratch to ensure consistent BOS token handling for prefix matching
-    const bool IS_FIRST = processed_tokens_.empty();
+    // A prompt is rendered and tokenized whole on every turn, so it always
+    // gets the special tokens the vocabulary adds (BOS). It then starts with
+    // the same tokens as the prompt already in the KV cache, whose common
+    // prefix generate_from_tokens() reuses.
+    const bool ADD_SPECIAL = true;
 
     const int N_PROMPT_TOKENS = -llama_tokenize(
-      vocab, prompt.c_str(), prompt.size(), nullptr, 0, IS_FIRST, true);
+      vocab, prompt.c_str(), prompt.size(), nullptr, 0, ADD_SPECIAL, true);
     std::vector<llama_token> prompt_tokens(N_PROMPT_TOKENS);
     if (llama_tokenize(vocab,
                        prompt.c_str(),
                        prompt.size(),
                        prompt_tokens.data(),
                        prompt_tokens.size(),
-                       IS_FIRST,
+                       ADD_SPECIAL,
                        true) < 0) {
         return {}; // Return empty vector on failure
     }
