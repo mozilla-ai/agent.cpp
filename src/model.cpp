@@ -346,10 +346,16 @@ Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
         common_prefix++;
     }
 
-    // If tokens diverged, clear KV cache from divergence point onwards
+    // If tokens diverged, clear KV cache from divergence point onwards. A
+    // model with recurrent state cannot be rewound to a position inside the
+    // sequence: llama_memory_seq_rm() then returns false, so the whole cache
+    // is dropped and the prompt decoded from its start.
     if (common_prefix < processed_tokens_.size()) {
         llama_memory_t mem = llama_get_memory(ctx_);
-        llama_memory_seq_rm(mem, 0, common_prefix, -1);
+        if (!llama_memory_seq_rm(mem, 0, common_prefix, -1)) {
+            llama_memory_clear(mem, /* data */ true);
+            common_prefix = 0;
+        }
         processed_tokens_.resize(common_prefix);
         n_past_ = common_prefix;
     }
