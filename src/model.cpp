@@ -4,9 +4,33 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <random>
 #include <sstream>
+#include <string_view>
 
 namespace agent_cpp {
+
+namespace {
+
+/// Makes an id for a tool call whose output format carries none: 9 random
+/// alphanumeric characters, the form the Mistral chat templates insist on.
+std::string
+new_tool_call_id()
+{
+    static constexpr std::string_view ALPHABET =
+      "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    static constexpr size_t LENGTH = 9;
+    thread_local std::mt19937 rng{ std::random_device{}() };
+    std::uniform_int_distribution<size_t> pick(0, ALPHABET.size() - 1);
+
+    std::string id(LENGTH, '\0');
+    for (char& c : id) {
+        c = ALPHABET[pick(rng)];
+    }
+    return id;
+}
+
+} // namespace
 
 std::string
 load_grammar_file(const std::string& grammar_path)
@@ -209,21 +233,21 @@ std::vector<llama_token>
 Model::tokenize(const std::string& prompt) const
 {
     const llama_vocab* vocab = weights_->get_vocab();
-    // Use processed_tokens to determine if this is the first tokenization
-    // This is important for cache loading: even if KV cache memory is
-    // populated, we need IS_FIRST=true if we're tokenizing a full prompt from
-    // scratch to ensure consistent BOS token handling for prefix matching
-    const bool IS_FIRST = processed_tokens_.empty();
+    // A prompt is rendered and tokenized whole on every turn, so it always
+    // gets the special tokens the vocabulary adds (BOS). It then starts with
+    // the same tokens as the prompt already in the KV cache, whose common
+    // prefix generate_from_tokens() reuses.
+    const bool ADD_SPECIAL = true;
 
     const int N_PROMPT_TOKENS = -llama_tokenize(
-      vocab, prompt.c_str(), prompt.size(), nullptr, 0, IS_FIRST, true);
+      vocab, prompt.c_str(), prompt.size(), nullptr, 0, ADD_SPECIAL, true);
     std::vector<llama_token> prompt_tokens(N_PROMPT_TOKENS);
     if (llama_tokenize(vocab,
                        prompt.c_str(),
                        prompt.size(),
                        prompt_tokens.data(),
                        prompt_tokens.size(),
-                       IS_FIRST,
+                       ADD_SPECIAL,
                        true) < 0) {
         return {}; // Return empty vector on failure
     }
@@ -232,23 +256,15 @@ Model::tokenize(const std::string& prompt) const
 
 namespace {
 
-/// Deserializes the PEG parser derived from the chat template. An empty
-/// definition yields an empty arena, which common_chat_peg_parse() treats as a
-/// pure-content parser.
-common_peg_arena
-load_parser(const std::string& parser_definition)
-{
-    common_peg_arena arena;
-    if (!parser_definition.empty()) {
-        arena.load(parser_definition);
-    }
-    return arena;
-}
-
+/// Parses a response with the PEG parser derived from the chat template. An
+/// empty parser is treated by common_chat_peg_parse() as a pure-content one.
+/// Without a vocab the generation prompt is plain text, like a response that
+/// carries no token ids.
 common_chat_msg
 parse_with_parser(const common_peg_arena& parser,
                   const common_chat_params& params,
-                  const std::string& response,
+                  const common_chat_input& response,
+                  const llama_vocab* vocab,
                   std::optional<common_chat_format> format_override)
 {
     common_chat_parser_params syntax;
@@ -259,13 +275,25 @@ parse_with_parser(const common_peg_arena& parser,
     // The parser is derived from the chat template together with the
     // generation prompt it was built against, and parsing needs both
     // (ggml-org/llama.cpp#18675). Without them tool calls stay as raw text.
-    syntax.generation_prompt = params.generation_prompt;
-    syntax.parse_tool_calls = true;
+    // The parser matches a special token only where the input carries its
+    // token id (ggml-org/llama.cpp#29307), so the generation prompt is
+    // tokenized like the response was.
+    syntax.generation_prompt =
+      vocab != nullptr
+        ? common_chat_input_tokenize(vocab, params.generation_prompt)
+        : common_chat_input(params.generation_prompt);
 
     try {
         auto parsed_msg =
           common_chat_peg_parse(parser, response, false, syntax);
         parsed_msg.role = "assistant";
+        // A tool result names the call it answers by its id, and some chat
+        // templates refuse to render a call or a result without one.
+        for (common_chat_tool_call& tool_call : parsed_msg.tool_calls) {
+            if (tool_call.id.empty()) {
+                tool_call.id = new_tool_call_id();
+            }
+        }
         return parsed_msg;
     } catch (const std::exception& e) {
         // llama.cpp throws plain std::runtime_error when the output does not
@@ -294,22 +322,19 @@ Model::generate(const std::vector<common_chat_msg>& messages,
       common_chat_templates_apply(weights_->get_templates(), inputs);
 
     // Tokenize the prompt
-    std::vector<llama_token> prompt_tokens = tokenize(params.prompt);
+    std::vector<llama_token> prompt_tokens = tokenize(params.prompt.str());
     if (prompt_tokens.empty()) {
         throw ModelError("failed to tokenize prompt");
     }
 
-    std::string response = generate_from_tokens(prompt_tokens, callback);
+    common_chat_input response;
+    generate_from_tokens(prompt_tokens, callback, &response);
 
-    // The PEG parser only changes when the rendered template changes, so keep
-    // the deserialized arena around instead of re-parsing it every turn.
-    if (parser_source_ != params.parser) {
-        parser_arena_ = load_parser(params.parser);
-        parser_source_ = params.parser;
-    }
-
-    return parse_with_parser(
-      parser_arena_, params, response, config_.chat_format);
+    return parse_with_parser(params.parser,
+                             params,
+                             response,
+                             weights_->get_vocab(),
+                             config_.chat_format);
 }
 
 common_chat_msg
@@ -317,13 +342,27 @@ parse_response(const common_chat_params& params,
                const std::string& response,
                std::optional<common_chat_format> format_override)
 {
+    return parse_with_parser(params.parser,
+                             params,
+                             common_chat_input(response),
+                             /* vocab */ nullptr,
+                             format_override);
+}
+
+common_chat_msg
+parse_response(const common_chat_params& params,
+               const common_chat_input& response,
+               const llama_vocab* vocab,
+               std::optional<common_chat_format> format_override)
+{
     return parse_with_parser(
-      load_parser(params.parser), params, response, format_override);
+      params.parser, params, response, vocab, format_override);
 }
 
 std::string
 Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
-                            const ResponseCallback& callback)
+                            const ResponseCallback& callback,
+                            common_chat_input* output)
 {
     const llama_vocab* vocab = weights_->get_vocab();
     std::string response{};
@@ -338,10 +377,16 @@ Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
         common_prefix++;
     }
 
-    // If tokens diverged, clear KV cache from divergence point onwards
+    // If tokens diverged, clear KV cache from divergence point onwards. A
+    // model with recurrent state cannot be rewound to a position inside the
+    // sequence: llama_memory_seq_rm() then returns false, so the whole cache
+    // is dropped and the prompt decoded from its start.
     if (common_prefix < processed_tokens_.size()) {
         llama_memory_t mem = llama_get_memory(ctx_);
-        llama_memory_seq_rm(mem, 0, common_prefix, -1);
+        if (!llama_memory_seq_rm(mem, 0, common_prefix, -1)) {
+            llama_memory_clear(mem, /* data */ true);
+            common_prefix = 0;
+        }
         processed_tokens_.resize(common_prefix);
         n_past_ = common_prefix;
     }
@@ -396,6 +441,9 @@ Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
             callback(piece);
         }
         response += piece;
+        if (output != nullptr) {
+            output->append(piece, new_token_id);
+        }
 
         if (n_past_ + 1 > n_ctx) {
             throw ModelError("context size exceeded during generation");

@@ -187,7 +187,7 @@ Agent::build_prompt_tokens()
 
     auto params = common_chat_templates_apply(model->get_templates(), inputs);
 
-    return model->tokenize(params.prompt);
+    return model->tokenize(params.prompt.str());
 }
 
 bool
