@@ -39,6 +39,9 @@ if(AGENT_CPP_BUNDLED_LLAMA)
     set(LLAMA_BUILD_COMMON ON CACHE BOOL "" FORCE)
     set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
     set(LLAMA_HTTPLIB OFF CACHE BOOL "" FORCE)
+    # No HTTPS in llama.cpp's common library: agent.cpp does not use its
+    # downloads, and the library would need the OpenSSL DLLs at run time
+    set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
     set(LLAMA_LLGUIDANCE OFF CACHE BOOL "" FORCE)
 
     add_subdirectory(${LLAMA_SOURCE_DIR} ${CMAKE_BINARY_DIR}/llama.cpp)
