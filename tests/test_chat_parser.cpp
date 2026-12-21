@@ -33,9 +33,12 @@ read_file(const std::string& path)
 }
 
 // Mirrors how Model::generate() renders a turn, so the parser under test is
-// fed the same common_chat_params the real code path produces.
+// fed the same common_chat_params the real code path produces. The special
+// tokens stand in for those of a model's vocabulary.
 common_chat_params
-apply_template(const std::string& template_name, bool with_tools)
+apply_template(const std::string& template_name,
+               bool with_tools,
+               const common_peg_tokens& specials = {})
 {
     const std::string template_path =
       std::string(LLAMA_TEMPLATES_DIR) + "/" + template_name;
@@ -45,6 +48,7 @@ apply_template(const std::string& template_name, bool with_tools)
 
     trace("initializing templates");
     auto tmpls = common_chat_templates_init(nullptr, template_source);
+    common_chat_templates_set_specials(tmpls.get(), specials);
 
     common_chat_msg user_msg;
     user_msg.role = "user";
@@ -123,6 +127,52 @@ TEST(test_response_without_tools_is_parsed_as_content)
     ASSERT_EQ(parsed.content, std::string("Hello!"));
 }
 
+// Models usually spell their tool-call markers as single special tokens. A
+// parser built for such a template matches a marker only where the response
+// carries that token's id (ggml-org/llama.cpp#29307), so the ids must reach
+// it with the text.
+TEST(test_special_token_tool_call_is_parsed_with_token_ids)
+{
+    const llama_token text_id = 0;
+    const llama_token open_id = 1;
+    const llama_token close_id = 2;
+    common_peg_tokens specials;
+    specials.ids = { { "<tool_call>", open_id }, { "</tool_call>", close_id } };
+    for (const auto& [text, id] : specials.ids) {
+        specials.tokens.emplace(
+          id, common_peg_token{ text, LLAMA_TOKEN_ATTR_CONTROL });
+    }
+
+    auto params = apply_template("Qwen3-Coder.jinja", true, specials);
+
+    // As Model::generate_from_tokens() collects them: each piece with the id
+    // of the token it came from
+    common_chat_input response;
+    response.append("<tool_call>", open_id);
+    response.append("\n<function=calculator>\n"
+                    "<parameter=a>\n3\n</parameter>\n"
+                    "<parameter=b>\n4\n</parameter>\n"
+                    "<parameter=operation>\nadd\n</parameter>\n"
+                    "</function>\n",
+                    text_id);
+    response.append("</tool_call>", close_id);
+
+    auto parsed =
+      agent_cpp::parse_response(params, response, /* vocab */ nullptr);
+
+    ASSERT_EQ(parsed.role, std::string("assistant"));
+    ASSERT_EQ(parsed.tool_calls.size(), static_cast<size_t>(1));
+    ASSERT_EQ(parsed.tool_calls[0].name, std::string("calculator"));
+    ASSERT_TRUE(parsed.tool_calls[0].arguments.find("\"operation\"") !=
+                std::string::npos);
+    ASSERT_TRUE(parsed.content.empty());
+
+    // The same text without its token ids does not spell the special tokens
+    auto plain = agent_cpp::parse_response(params, response.text);
+
+    ASSERT_TRUE(plain.tool_calls.empty());
+}
+
 int
 main()
 {
@@ -132,6 +182,7 @@ main()
         RUN_TEST(test_tool_call_is_parsed_from_response);
         RUN_TEST(test_plain_response_is_parsed_as_content);
         RUN_TEST(test_response_without_tools_is_parsed_as_content);
+        RUN_TEST(test_special_token_tool_call_is_parsed_with_token_ids);
 
         std::cout << "\n=== All tests passed! ✓ ===\n" << std::endl;
         return 0;
