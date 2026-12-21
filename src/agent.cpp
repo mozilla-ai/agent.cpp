@@ -1,5 +1,6 @@
 #include "agent.h"
 #include "error.h"
+#include "tool_call_id.h"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -17,6 +18,20 @@ Agent::Agent(std::shared_ptr<Model> model,
   , callbacks(std::move(callbacks))
   , instructions(instructions)
 {
+}
+
+Agent
+Agent::with_generator(Generator generate,
+                      std::vector<std::unique_ptr<Tool>> tools,
+                      std::vector<std::unique_ptr<Callback>> callbacks,
+                      const std::string& instructions)
+{
+    if (!generate) {
+        throw ModelError("A generation function is required");
+    }
+    Agent agent(nullptr, std::move(tools), std::move(callbacks), instructions);
+    agent.generator = std::move(generate);
+    return agent;
 }
 
 void
@@ -64,7 +79,16 @@ Agent::run_loop(std::vector<common_chat_msg>& messages,
             cb->before_llm_call(messages);
         }
 
-        auto parsed_msg = model->generate(messages, tool_definitions, callback);
+        auto parsed_msg =
+          generator ? generator(messages, tool_definitions, callback)
+                    : model->generate(messages, tool_definitions, callback);
+        // A tool result names the call it answers by its id, and some chat
+        // templates refuse to render a call or a result without one.
+        for (common_chat_tool_call& tool_call : parsed_msg.tool_calls) {
+            if (tool_call.id.empty()) {
+                tool_call.id = new_tool_call_id();
+            }
+        }
 
         for (const auto& cb : callbacks) {
             cb->after_llm_call(parsed_msg);

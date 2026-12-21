@@ -179,6 +179,9 @@ if(AGENT_CPP_BUILD_TESTS)
     target_link_libraries(test_callbacks PRIVATE agent model ${LLAMA_COMMON_TARGET} llama)
     target_compile_features(test_callbacks PRIVATE cxx_std_17)
 
+    add_executable(test_generator tests/test_generator.cpp)
+    target_link_libraries(test_generator PRIVATE agent)
+
     add_executable(test_chat_parser tests/test_chat_parser.cpp)
     target_include_directories(test_chat_parser PRIVATE
         src
@@ -197,6 +200,7 @@ if(AGENT_CPP_BUILD_TESTS)
 
     add_test(NAME ToolTests COMMAND test_tool)
     add_test(NAME CallbacksTests COMMAND test_callbacks)
+    add_test(NAME GeneratorTests COMMAND test_generator)
     add_test(NAME GrammarTests COMMAND test_grammar)
     add_test(NAME LoraTests COMMAND test_lora)
     add_test(NAME ChatParserTests COMMAND test_chat_parser)
@@ -217,14 +221,14 @@ if(AGENT_CPP_BUILD_TESTS)
     # On Windows, DLLs are placed in the bin/ directory by llama.cpp
     # We need to add this directory to PATH so tests can find the DLLs
     # A hung test must fail rather than hold the runner until the job limit
-    set_tests_properties(ToolTests CallbacksTests GrammarTests LoraTests ChatParserTests
+    set_tests_properties(ToolTests CallbacksTests GeneratorTests GrammarTests LoraTests ChatParserTests
         PROPERTIES TIMEOUT 120
     )
 
     if(WIN32)
         # Multi-config generators (Visual Studio) place DLLs in bin/<config>,
         # single-config ones in bin/ - both are on PATH so tests can load them
-        set_tests_properties(ToolTests CallbacksTests GrammarTests LoraTests ChatParserTests PROPERTIES
+        set_tests_properties(ToolTests CallbacksTests GeneratorTests GrammarTests LoraTests ChatParserTests PROPERTIES
             ENVIRONMENT "PATH=${CMAKE_BINARY_DIR}/bin/${CMAKE_BUILD_TYPE}\;${CMAKE_BINARY_DIR}/bin/Release\;${CMAKE_BINARY_DIR}/bin\;$ENV{PATH}"
         )
     endif()

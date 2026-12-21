@@ -49,6 +49,31 @@ In the current LLM (Large Language Models) world, and `agent` is usually a simpl
 > By default, we let the agent decide when to end the loop, by generating an output *without* tool executions.
 > You can implement additional stop conditions via callbacks.
 
+### Supplying a generation function
+
+If your application already runs a local model in another process, use
+`Agent::with_generator` to reuse it. The agent still runs the tools, appends
+their results to the conversation and invokes lifecycle callbacks.
+
+```cpp
+auto agent = agent_cpp::Agent::with_generator(
+    [&client](const std::vector<common_chat_msg>& messages,
+              const std::vector<common_chat_tool>& tools,
+              const agent_cpp::ResponseCallback& on_chunk) {
+        return client.generate(messages, tools, on_chunk);
+    },
+    std::move(tools));
+```
+
+Here `client` belongs to the application and must outlive the agent. Each call
+returns one complete assistant `common_chat_msg`, including any tool calls.
+For streaming, forward chunks to `on_chunk` when it is set. The application
+handles transport and parsing. The library still links against llama.cpp.
+
+With this factory, `get_model()` returns `nullptr` and `load_or_create_cache()`
+returns `false`. See the [scripted tool round trip](tests/test_generator.cpp)
+for an example that needs no model weights.
+
 ## Callbacks
 
 Callbacks allow you to hook into the agent lifecycle at specific points:
