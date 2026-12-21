@@ -102,6 +102,8 @@ TEST(test_tool_call_is_parsed_from_response)
     ASSERT_TRUE(parsed.tool_calls[0].arguments.find("\"operation\"") !=
                 std::string::npos);
     ASSERT_TRUE(parsed.content.empty());
+    // This format carries no id for the call, so it is given one
+    ASSERT_EQ(parsed.tool_calls[0].id.size(), static_cast<size_t>(9));
 }
 
 // A plain answer must still come back as content, with no spurious tool calls.

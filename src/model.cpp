@@ -4,9 +4,33 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <random>
 #include <sstream>
+#include <string_view>
 
 namespace agent_cpp {
+
+namespace {
+
+/// Makes an id for a tool call whose output format carries none: 9 random
+/// alphanumeric characters, the form the Mistral chat templates insist on.
+std::string
+new_tool_call_id()
+{
+    static constexpr std::string_view ALPHABET =
+      "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    static constexpr size_t LENGTH = 9;
+    thread_local std::mt19937 rng{ std::random_device{}() };
+    std::uniform_int_distribution<size_t> pick(0, ALPHABET.size() - 1);
+
+    std::string id(LENGTH, '\0');
+    for (char& c : id) {
+        c = ALPHABET[pick(rng)];
+    }
+    return id;
+}
+
+} // namespace
 
 std::string
 load_grammar_file(const std::string& grammar_path)
@@ -263,6 +287,13 @@ parse_with_parser(const common_peg_arena& parser,
         auto parsed_msg =
           common_chat_peg_parse(parser, response, false, syntax);
         parsed_msg.role = "assistant";
+        // A tool result names the call it answers by its id, and some chat
+        // templates refuse to render a call or a result without one.
+        for (common_chat_tool_call& tool_call : parsed_msg.tool_calls) {
+            if (tool_call.id.empty()) {
+                tool_call.id = new_tool_call_id();
+            }
+        }
         return parsed_msg;
     } catch (const std::exception& e) {
         // llama.cpp throws plain std::runtime_error when the output does not
