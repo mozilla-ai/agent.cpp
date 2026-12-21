@@ -232,23 +232,15 @@ Model::tokenize(const std::string& prompt) const
 
 namespace {
 
-/// Deserializes the PEG parser derived from the chat template. An empty
-/// definition yields an empty arena, which common_chat_peg_parse() treats as a
-/// pure-content parser.
-common_peg_arena
-load_parser(const std::string& parser_definition)
-{
-    common_peg_arena arena;
-    if (!parser_definition.empty()) {
-        arena.load(parser_definition);
-    }
-    return arena;
-}
-
+/// Parses a response with the PEG parser derived from the chat template. An
+/// empty parser is treated by common_chat_peg_parse() as a pure-content one.
+/// Without a vocab the generation prompt is plain text, like a response that
+/// carries no token ids.
 common_chat_msg
 parse_with_parser(const common_peg_arena& parser,
                   const common_chat_params& params,
-                  const std::string& response,
+                  const common_chat_input& response,
+                  const llama_vocab* vocab,
                   std::optional<common_chat_format> format_override)
 {
     common_chat_parser_params syntax;
@@ -259,8 +251,13 @@ parse_with_parser(const common_peg_arena& parser,
     // The parser is derived from the chat template together with the
     // generation prompt it was built against, and parsing needs both
     // (ggml-org/llama.cpp#18675). Without them tool calls stay as raw text.
-    syntax.generation_prompt = params.generation_prompt;
-    syntax.parse_tool_calls = true;
+    // The parser matches a special token only where the input carries its
+    // token id (ggml-org/llama.cpp#29307), so the generation prompt is
+    // tokenized like the response was.
+    syntax.generation_prompt =
+      vocab != nullptr
+        ? common_chat_input_tokenize(vocab, params.generation_prompt)
+        : common_chat_input(params.generation_prompt);
 
     try {
         auto parsed_msg =
@@ -294,22 +291,19 @@ Model::generate(const std::vector<common_chat_msg>& messages,
       common_chat_templates_apply(weights_->get_templates(), inputs);
 
     // Tokenize the prompt
-    std::vector<llama_token> prompt_tokens = tokenize(params.prompt);
+    std::vector<llama_token> prompt_tokens = tokenize(params.prompt.str());
     if (prompt_tokens.empty()) {
         throw ModelError("failed to tokenize prompt");
     }
 
-    std::string response = generate_from_tokens(prompt_tokens, callback);
+    common_chat_input response;
+    generate_from_tokens(prompt_tokens, callback, &response);
 
-    // The PEG parser only changes when the rendered template changes, so keep
-    // the deserialized arena around instead of re-parsing it every turn.
-    if (parser_source_ != params.parser) {
-        parser_arena_ = load_parser(params.parser);
-        parser_source_ = params.parser;
-    }
-
-    return parse_with_parser(
-      parser_arena_, params, response, config_.chat_format);
+    return parse_with_parser(params.parser,
+                             params,
+                             response,
+                             weights_->get_vocab(),
+                             config_.chat_format);
 }
 
 common_chat_msg
@@ -317,13 +311,27 @@ parse_response(const common_chat_params& params,
                const std::string& response,
                std::optional<common_chat_format> format_override)
 {
+    return parse_with_parser(params.parser,
+                             params,
+                             common_chat_input(response),
+                             /* vocab */ nullptr,
+                             format_override);
+}
+
+common_chat_msg
+parse_response(const common_chat_params& params,
+               const common_chat_input& response,
+               const llama_vocab* vocab,
+               std::optional<common_chat_format> format_override)
+{
     return parse_with_parser(
-      load_parser(params.parser), params, response, format_override);
+      params.parser, params, response, vocab, format_override);
 }
 
 std::string
 Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
-                            const ResponseCallback& callback)
+                            const ResponseCallback& callback,
+                            common_chat_input* output)
 {
     const llama_vocab* vocab = weights_->get_vocab();
     std::string response{};
@@ -396,6 +404,9 @@ Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
             callback(piece);
         }
         response += piece;
+        if (output != nullptr) {
+            output->append(piece, new_token_id);
+        }
 
         if (n_past_ + 1 > n_ctx) {
             throw ModelError("context size exceeded during generation");
