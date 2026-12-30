@@ -10,6 +10,8 @@
 #include <thread>
 #include <vector>
 
+struct common_sampler;
+
 namespace agent_cpp {
 
 // Callback for streaming response chunks
@@ -41,7 +43,8 @@ struct ModelConfig
       static_cast<int>(std::max(1u, std::thread::hardware_concurrency() - 1));
     ggml_type cache_type_k = GGML_TYPE_F16;
     ggml_type cache_type_v = GGML_TYPE_F16;
-    // Optional GBNF grammar and root rule name
+    // Optional GBNF grammar and root rule name. The grammar constrains every
+    // response, in place of the chat template's tool-call grammar
     std::string grammar;
     std::string grammar_root = "root";
     // Optional LoRA adapters applied to this Model's context. Multiple
@@ -277,6 +280,13 @@ class Model
     Model() = default;
 
     void initialize_context(const ModelConfig& model_config);
+
+    // generate_from_tokens() with the sampler to draw the response from:
+    // the one of a chat turn, or nullptr for sampler_
+    std::string generate_from_tokens(const std::vector<llama_token>& all_tokens,
+                                     const ResponseCallback& callback,
+                                     common_chat_input* output,
+                                     common_sampler* turn_sampler);
 
     std::shared_ptr<ModelWeights> weights_;
     llama_context* ctx_ = nullptr;

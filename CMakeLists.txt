@@ -198,12 +198,30 @@ if(AGENT_CPP_BUILD_TESTS)
     target_link_libraries(test_chat_parser PRIVATE model ${LLAMA_COMMON_TARGET} llama)
     target_compile_features(test_chat_parser PRIVATE cxx_std_17)
 
+    add_executable(test_tool_call_grammar tests/test_tool_call_grammar.cpp)
+    target_include_directories(test_tool_call_grammar PRIVATE
+        src
+        tests
+        ${LLAMA_SOURCE_DIR}/common
+        ${LLAMA_SOURCE_DIR}/ggml/include
+        ${LLAMA_SOURCE_DIR}/include
+        ${LLAMA_SOURCE_DIR}/vendor
+    )
+    # The test builds samplers from a vocabulary and chat templates shipped by
+    # llama.cpp
+    target_compile_definitions(test_tool_call_grammar PRIVATE
+        LLAMA_MODELS_DIR="${LLAMA_SOURCE_DIR}/models"
+    )
+    target_link_libraries(test_tool_call_grammar PRIVATE model ${LLAMA_COMMON_TARGET} llama)
+    target_compile_features(test_tool_call_grammar PRIVATE cxx_std_17)
+
     add_test(NAME ToolTests COMMAND test_tool)
     add_test(NAME CallbacksTests COMMAND test_callbacks)
     add_test(NAME GeneratorTests COMMAND test_generator)
     add_test(NAME GrammarTests COMMAND test_grammar)
     add_test(NAME LoraTests COMMAND test_lora)
     add_test(NAME ChatParserTests COMMAND test_chat_parser)
+    add_test(NAME ToolCallGrammarTests COMMAND test_tool_call_grammar)
 
     if(AGENT_CPP_BUILD_MCP)
         add_executable(test_mcp_client tests/test_mcp_client.cpp)
@@ -221,14 +239,14 @@ if(AGENT_CPP_BUILD_TESTS)
     # On Windows, DLLs are placed in the bin/ directory by llama.cpp
     # We need to add this directory to PATH so tests can find the DLLs
     # A hung test must fail rather than hold the runner until the job limit
-    set_tests_properties(ToolTests CallbacksTests GeneratorTests GrammarTests LoraTests ChatParserTests
+    set_tests_properties(ToolTests CallbacksTests GeneratorTests GrammarTests LoraTests ChatParserTests ToolCallGrammarTests
         PROPERTIES TIMEOUT 120
     )
 
     if(WIN32)
         # Multi-config generators (Visual Studio) place DLLs in bin/<config>,
         # single-config ones in bin/ - both are on PATH so tests can load them
-        set_tests_properties(ToolTests CallbacksTests GeneratorTests GrammarTests LoraTests ChatParserTests PROPERTIES
+        set_tests_properties(ToolTests CallbacksTests GeneratorTests GrammarTests LoraTests ChatParserTests ToolCallGrammarTests PROPERTIES
             ENVIRONMENT "PATH=${CMAKE_BINARY_DIR}/bin/${CMAKE_BUILD_TYPE}\;${CMAKE_BINARY_DIR}/bin/Release\;${CMAKE_BINARY_DIR}/bin\;$ENV{PATH}"
         )
     endif()
