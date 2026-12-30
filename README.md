@@ -131,6 +131,17 @@ Multiple adapters may be stacked by adding more entries; each is scaled independ
 > [!NOTE]
 > Prompt cache files do not record which adapters were active when they were created. If you use `load_or_create_cache`, use a separate cache file for each adapter setup (paths and scales), or delete the cache after changing adapters; otherwise the stale cache is silently reused.
 
+### Reasoning
+
+Some models can reason ("think") before they answer, when their chat template is asked to turn that on:
+
+```cpp
+ModelConfig config;
+config.enable_thinking = true; // defaults to false
+```
+
+The reasoning is not part of the answer. `generate()` returns it in the message's `reasoning_content` and the answer in `content`, and the agent loop keeps both in the conversation. The response callback streams the raw model output, which includes the reasoning and its tags.
+
 ## Tools
 
 Tools extend the agent's capabilities beyond text generation. Each tool defines:

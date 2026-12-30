@@ -184,16 +184,11 @@ Agent::build_prompt_tokens()
         system_messages.push_back(system_msg);
     }
 
-    std::vector<common_chat_tool> tool_definitions = get_tool_definitions();
-
-    common_chat_templates_inputs inputs;
-    inputs.messages = system_messages;
-    inputs.tools = tool_definitions;
-    inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
-    inputs.add_generation_prompt = false;
-    inputs.enable_thinking = false;
-
-    auto params = common_chat_templates_apply(model->get_templates(), inputs);
+    auto params = apply_chat_template(model->get_templates(),
+                                      system_messages,
+                                      get_tool_definitions(),
+                                      model->get_config(),
+                                      /* add_generation_prompt */ false);
 
     return model->tokenize(params.prompt.str());
 }

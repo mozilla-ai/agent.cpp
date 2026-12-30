@@ -283,20 +283,34 @@ parse_with_parser(const common_peg_arena& parser,
 
 }
 
-common_chat_msg
-Model::generate(const std::vector<common_chat_msg>& messages,
-                const std::vector<common_chat_tool>& tools,
-                const ResponseCallback& callback)
+common_chat_params
+apply_chat_template(const common_chat_templates* templates,
+                    const std::vector<common_chat_msg>& messages,
+                    const std::vector<common_chat_tool>& tools,
+                    const ModelConfig& config,
+                    bool add_generation_prompt)
 {
     common_chat_templates_inputs inputs;
     inputs.messages = messages;
     inputs.tools = tools;
     inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
-    inputs.add_generation_prompt = true;
-    inputs.enable_thinking = false;
+    inputs.add_generation_prompt = add_generation_prompt;
+    inputs.enable_thinking = config.enable_thinking;
+    // The parser moves the model's reasoning into reasoning_content. That
+    // includes a reasoning block the template itself opens or closes in the
+    // generation prompt.
+    inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
 
+    return common_chat_templates_apply(templates, inputs);
+}
+
+common_chat_msg
+Model::generate(const std::vector<common_chat_msg>& messages,
+                const std::vector<common_chat_tool>& tools,
+                const ResponseCallback& callback)
+{
     auto params =
-      common_chat_templates_apply(weights_->get_templates(), inputs);
+      apply_chat_template(weights_->get_templates(), messages, tools, config_);
 
     // Tokenize the prompt
     std::vector<llama_token> prompt_tokens = tokenize(params.prompt.str());
