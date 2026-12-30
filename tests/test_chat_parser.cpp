@@ -32,13 +32,14 @@ read_file(const std::string& path)
     return buffer.str();
 }
 
-// Mirrors how Model::generate() renders a turn, so the parser under test is
-// fed the same common_chat_params the real code path produces. The special
-// tokens stand in for those of a model's vocabulary.
+// Renders a turn the way Model::generate() does, so the parser under test is
+// fed the common_chat_params the real code path produces. The special tokens
+// stand in for those of a model's vocabulary.
 common_chat_params
 apply_template(const std::string& template_name,
                bool with_tools,
-               const common_peg_tokens& specials = {})
+               const common_peg_tokens& specials = {},
+               bool enable_thinking = false)
 {
     const std::string template_path =
       std::string(LLAMA_TEMPLATES_DIR) + "/" + template_name;
@@ -54,8 +55,7 @@ apply_template(const std::string& template_name,
     user_msg.role = "user";
     user_msg.content = "Calculate 3 + 4";
 
-    common_chat_templates_inputs inputs;
-    inputs.messages = { user_msg };
+    std::vector<common_chat_tool> tools;
     if (with_tools) {
         common_chat_tool calculator;
         calculator.name = "calculator";
@@ -64,14 +64,14 @@ apply_template(const std::string& template_name,
           R"({"type":"object","properties":{"a":{"type":"number"},)"
           R"("b":{"type":"number"},"operation":{"type":"string"}},)"
           R"("required":["a","b","operation"]})";
-        inputs.tools = { calculator };
+        tools = { calculator };
     }
-    inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
-    inputs.add_generation_prompt = true;
-    inputs.enable_thinking = false;
+    agent_cpp::ModelConfig config;
+    config.enable_thinking = enable_thinking;
 
     trace("applying template");
-    auto params = common_chat_templates_apply(tmpls.get(), inputs);
+    auto params =
+      agent_cpp::apply_chat_template(tmpls.get(), { user_msg }, tools, config);
     trace("template applied");
 
     return params;
@@ -175,6 +175,78 @@ TEST(test_special_token_tool_call_is_parsed_with_token_ids)
     ASSERT_TRUE(plain.tool_calls.empty());
 }
 
+// With thinking off this template closes an empty reasoning block in the
+// generation prompt. That block is not part of the answer.
+TEST(test_thinking_off_leaves_no_reasoning_markup_in_content)
+{
+    auto params = apply_template("Qwen3.5-4B.jinja", false);
+    ASSERT_TRUE(params.generation_prompt.find("</think>") != std::string::npos);
+
+    auto parsed = agent_cpp::parse_response(params, "The result is 7.");
+
+    ASSERT_EQ(parsed.content, std::string("The result is 7."));
+    ASSERT_TRUE(parsed.reasoning_content.empty());
+}
+
+// ModelConfig::enable_thinking reaches the template: the generation prompt
+// then leaves the reasoning block open for the model to fill.
+TEST(test_reasoning_is_returned_apart_from_content)
+{
+    auto params = apply_template("Qwen3.5-4B.jinja", false, {}, true);
+    ASSERT_TRUE(params.generation_prompt.find("<think>") != std::string::npos);
+    ASSERT_TRUE(params.generation_prompt.find("</think>") == std::string::npos);
+
+    auto parsed = agent_cpp::parse_response(
+      params, "I add the two numbers.\n</think>\n\nThe result is 7.");
+
+    ASSERT_EQ(parsed.content, std::string("The result is 7."));
+    ASSERT_EQ(parsed.reasoning_content, std::string("I add the two numbers."));
+}
+
+// Reasoning ahead of a tool call is kept, and the call is still parsed.
+TEST(test_reasoning_before_tool_call)
+{
+    auto params = apply_template("Qwen-Qwen3-0.6B.jinja", true, {}, true);
+
+    const std::string response =
+      "<think>\nI should use the calculator.\n</think>\n\n"
+      "<tool_call>\n"
+      R"({"name": "calculator", "arguments": {"a": 3, "b": 4, "operation": "add"}})"
+      "\n</tool_call>";
+
+    auto parsed = agent_cpp::parse_response(params, response);
+
+    ASSERT_EQ(parsed.tool_calls.size(), static_cast<size_t>(1));
+    ASSERT_EQ(parsed.tool_calls[0].name, std::string("calculator"));
+    ASSERT_TRUE(parsed.content.empty());
+    ASSERT_TRUE(parsed.reasoning_content.find("I should use the calculator.") !=
+                std::string::npos);
+}
+
+// The messages alone, as Agent renders them for the prompt cache, carry no
+// generation prompt.
+TEST(test_template_without_generation_prompt)
+{
+    const std::string template_source = read_file(
+      std::string(LLAMA_TEMPLATES_DIR) + "/ibm-granite-granite-4.0.jinja");
+    auto tmpls = common_chat_templates_init(nullptr, template_source);
+
+    common_chat_msg system_msg;
+    system_msg.role = "system";
+    system_msg.content = "You are a calculator.";
+
+    auto turn = agent_cpp::apply_chat_template(tmpls.get(), { system_msg }, {});
+    auto prefix =
+      agent_cpp::apply_chat_template(tmpls.get(),
+                                     { system_msg },
+                                     {},
+                                     agent_cpp::ModelConfig{},
+                                     /* add_generation_prompt */ false);
+
+    ASSERT_FALSE(turn.generation_prompt.empty());
+    ASSERT_EQ(prefix.prompt.str() + turn.generation_prompt, turn.prompt.str());
+}
+
 int
 main()
 {
@@ -185,6 +257,10 @@ main()
         RUN_TEST(test_plain_response_is_parsed_as_content);
         RUN_TEST(test_response_without_tools_is_parsed_as_content);
         RUN_TEST(test_special_token_tool_call_is_parsed_with_token_ids);
+        RUN_TEST(test_thinking_off_leaves_no_reasoning_markup_in_content);
+        RUN_TEST(test_reasoning_is_returned_apart_from_content);
+        RUN_TEST(test_reasoning_before_tool_call);
+        RUN_TEST(test_template_without_generation_prompt);
 
         std::cout << "\n=== All tests passed! ✓ ===\n" << std::endl;
         return 0;
