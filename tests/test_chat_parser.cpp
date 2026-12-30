@@ -106,7 +106,6 @@ TEST(test_tool_call_is_parsed_from_response)
     ASSERT_EQ(parsed.tool_calls[0].id.size(), static_cast<size_t>(9));
 }
 
-// A plain answer must still come back as content, with no spurious tool calls.
 TEST(test_every_tool_call_of_a_response_is_parsed)
 {
     auto params = apply_template("Qwen3.5-4B.jinja", true);
@@ -130,6 +129,7 @@ TEST(test_every_tool_call_of_a_response_is_parsed)
     ASSERT_TRUE(parsed.tool_calls[0].id != parsed.tool_calls[1].id);
 }
 
+// A plain answer must still come back as content, with no spurious tool calls.
 TEST(test_plain_response_is_parsed_as_content)
 {
     auto params = apply_template("ibm-granite-granite-4.0.jinja", true);
