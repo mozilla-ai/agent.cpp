@@ -106,6 +106,29 @@ TEST(test_tool_call_is_parsed_from_response)
     ASSERT_EQ(parsed.tool_calls[0].id.size(), static_cast<size_t>(9));
 }
 
+TEST(test_every_tool_call_of_a_response_is_parsed)
+{
+    auto params = apply_template("Qwen3.5-4B.jinja", true);
+
+    const std::string response =
+      "<tool_call>\n<function=calculator>\n"
+      "<parameter=a>\n3\n</parameter>\n<parameter=b>\n4\n</parameter>\n"
+      "<parameter=operation>\nadd\n</parameter>\n</function>\n</tool_call>\n"
+      "<tool_call>\n<function=calculator>\n"
+      "<parameter=a>\n5\n</parameter>\n<parameter=b>\n6\n</parameter>\n"
+      "<parameter=operation>\nmultiply\n</parameter>\n</function>\n"
+      "</tool_call>";
+
+    auto parsed = agent_cpp::parse_response(params, response);
+
+    ASSERT_EQ(parsed.tool_calls.size(), static_cast<size_t>(2));
+    ASSERT_TRUE(parsed.tool_calls[0].arguments.find("add") !=
+                std::string::npos);
+    ASSERT_TRUE(parsed.tool_calls[1].arguments.find("multiply") !=
+                std::string::npos);
+    ASSERT_TRUE(parsed.tool_calls[0].id != parsed.tool_calls[1].id);
+}
+
 // A plain answer must still come back as content, with no spurious tool calls.
 TEST(test_plain_response_is_parsed_as_content)
 {
@@ -254,6 +277,7 @@ main()
 
     try {
         RUN_TEST(test_tool_call_is_parsed_from_response);
+        RUN_TEST(test_every_tool_call_of_a_response_is_parsed);
         RUN_TEST(test_plain_response_is_parsed_as_content);
         RUN_TEST(test_response_without_tools_is_parsed_as_content);
         RUN_TEST(test_special_token_tool_call_is_parsed_with_token_ids);

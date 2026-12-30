@@ -152,6 +152,8 @@ Tools extend the agent's capabilities beyond text generation. Each tool defines:
 
 When the model decides to use a tool, the agent parses the tool call, executes it, and feeds the result back into the conversation.
 
+With tools, the model's responses follow the grammar that llama.cpp derives from the chat template and the tools' schemas, as in `llama-server`: a tool call has to name one of the tools and to be written in the format the template's parser reads, and a response can hold several calls if the template supports that. Most templates apply the grammar from the tool-call tag on, so answers in plain text stay free. How closely the arguments are held to the schema depends on the template, and some templates provide no grammar. A grammar set in `ModelConfig::grammar` (see [Grammar-constrained output](#grammar-constrained-output)) replaces the template's.
+
 # Usage
 
 **C++ Standard:** Requires **C++17** or higher.

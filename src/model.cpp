@@ -1,10 +1,13 @@
 #include "model.h"
 #include "chat.h"
 #include "error.h"
+#include "sampling.h"
 #include "tool_call_id.h"
+#include "turn_sampler.h"
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
 namespace agent_cpp {
@@ -135,6 +138,58 @@ Model::operator=(Model&& other) noexcept
         other.n_past_ = 0;
     }
     return *this;
+}
+
+common_sampler_ptr
+init_turn_sampler(const llama_model* model,
+                  const ModelConfig& config,
+                  const common_chat_params& params)
+{
+    const llama_vocab* vocab = llama_model_get_vocab(model);
+
+    common_params_sampling sampling;
+    // The samplers of the chain initialize_context() builds, in its order
+    sampling.samplers = { COMMON_SAMPLER_TYPE_TOP_K,
+                          COMMON_SAMPLER_TYPE_TOP_P,
+                          COMMON_SAMPLER_TYPE_MIN_P,
+                          COMMON_SAMPLER_TYPE_TEMPERATURE };
+    sampling.top_k = config.top_k;
+    sampling.top_p = config.top_p;
+    sampling.min_p = config.min_p;
+    sampling.min_keep = 1;
+    sampling.temp = config.temp;
+    sampling.seed = config.seed;
+
+    sampling.grammar = { COMMON_GRAMMAR_TYPE_TOOL_CALLS, params.grammar };
+    sampling.grammar_lazy = params.grammar_lazy;
+    sampling.generation_prompt = params.generation_prompt;
+
+    try {
+        common_sampling_add_preserved_tokens(
+          sampling, vocab, params.preserved_tokens);
+        common_sampling_add_grammar_triggers(
+          sampling, vocab, params.grammar_triggers);
+        // With the reasoning tags, a lazy grammar stays dormant while the
+        // model reasons: a tool-call tag written there triggers nothing.
+        if (!params.thinking_end_tags.empty()) {
+            sampling.reasoning_budget_start =
+              common_tokenize(vocab,
+                              params.thinking_start_tag,
+                              false,
+                              /* parse_special */ true);
+            for (const std::string& tag : params.thinking_end_tags) {
+                if (!tag.empty()) {
+                    sampling.reasoning_budget_end.push_back(common_tokenize(
+                      vocab, tag, false, /* parse_special */ true));
+                }
+            }
+        }
+        return common_sampler_ptr(common_sampler_init(model, sampling));
+    } catch (const std::exception& e) {
+        throw ModelError(
+          std::string("failed to set up the chat template's grammar: ") +
+          e.what());
+    }
 }
 
 void
@@ -300,6 +355,11 @@ apply_chat_template(const common_chat_templates* templates,
     // includes a reasoning block the template itself opens or closes in the
     // generation prompt.
     inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+    // llama-server's default: a response can hold several tool calls when the
+    // template can write them back into the prompt.
+    inputs.parallel_tool_calls = common_chat_templates_get_caps(templates)
+                                   .at("supports_parallel_tool_calls")
+                                   .get<bool>();
 
     return common_chat_templates_apply(templates, inputs);
 }
@@ -318,8 +378,17 @@ Model::generate(const std::vector<common_chat_msg>& messages,
         throw ModelError("failed to tokenize prompt");
     }
 
+    // A grammar from ModelConfig already constrains every response through
+    // sampler_.
+    common_sampler_ptr turn_sampler;
+    if (config_.grammar.empty() && !params.grammar.empty()) {
+        turn_sampler =
+          init_turn_sampler(weights_->get_model(), config_, params);
+    }
+
     common_chat_input response;
-    generate_from_tokens(prompt_tokens, callback, &response);
+    generate_from_tokens(
+      prompt_tokens, callback, &response, turn_sampler.get());
 
     return parse_with_parser(params.parser,
                              params,
@@ -354,6 +423,16 @@ std::string
 Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
                             const ResponseCallback& callback,
                             common_chat_input* output)
+{
+    return generate_from_tokens(
+      all_tokens, callback, output, /* turn_sampler */ nullptr);
+}
+
+std::string
+Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
+                            const ResponseCallback& callback,
+                            common_chat_input* output,
+                            common_sampler* turn_sampler)
 {
     const llama_vocab* vocab = weights_->get_vocab();
     std::string response{};
@@ -414,7 +493,13 @@ Model::generate_from_tokens(const std::vector<llama_token>& all_tokens,
 
     llama_token new_token_id{};
     while (true) {
-        new_token_id = llama_sampler_sample(sampler_, ctx_, -1);
+        if (turn_sampler != nullptr) {
+            new_token_id = common_sampler_sample(turn_sampler, ctx_, -1);
+            common_sampler_accept(
+              turn_sampler, new_token_id, /* is_generated */ true);
+        } else {
+            new_token_id = llama_sampler_sample(sampler_, ctx_, -1);
+        }
 
         if (llama_vocab_is_eog(vocab, new_token_id)) {
             break;
