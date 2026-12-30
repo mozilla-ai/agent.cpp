@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
 namespace agent_cpp {
@@ -300,6 +301,11 @@ apply_chat_template(const common_chat_templates* templates,
     // includes a reasoning block the template itself opens or closes in the
     // generation prompt.
     inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+    // llama-server's default: a response can hold several tool calls when the
+    // template can write them back into the prompt.
+    inputs.parallel_tool_calls = common_chat_templates_get_caps(templates)
+                                   .at("supports_parallel_tool_calls")
+                                   .get<bool>();
 
     return common_chat_templates_apply(templates, inputs);
 }
