@@ -1,10 +1,12 @@
 #include "model.h"
 #include "chat.h"
 #include "error.h"
+#include "sampler_chain.h"
 #include "sampling.h"
 #include "tool_call_id.h"
 #include "turn_sampler.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -192,6 +194,51 @@ init_turn_sampler(const llama_model* model,
     }
 }
 
+llama_sampler*
+init_sampler_chain(const llama_vocab* vocab,
+                   const ModelConfig& config,
+                   llama_sampler*& grammar_sampler)
+{
+    grammar_sampler = nullptr;
+    llama_sampler* chain =
+      llama_sampler_chain_init(llama_sampler_chain_default_params());
+
+    // common_sampler does this for the sampler of a chat turn.
+    int32_t n_suppress = 0;
+    const llama_token* suppress =
+      llama_vocab_get_suppress_tokens(vocab, &n_suppress);
+    if (n_suppress > 0) {
+        std::vector<llama_logit_bias> bias;
+        bias.reserve(n_suppress);
+        for (int32_t i = 0; i < n_suppress; i++) {
+            bias.push_back({ suppress[i], -INFINITY });
+        }
+        llama_sampler_chain_add(
+          chain,
+          llama_sampler_init_logit_bias(
+            llama_vocab_n_tokens(vocab), n_suppress, bias.data()));
+    }
+
+    if (!config.grammar.empty()) {
+        grammar_sampler = llama_sampler_init_grammar(
+          vocab, config.grammar.c_str(), config.grammar_root.c_str());
+        if (grammar_sampler == nullptr) {
+            llama_sampler_free(chain);
+            throw ModelError("failed to parse GBNF grammar (root rule '" +
+                             config.grammar_root + "')");
+        }
+        // Add grammar before the rest of the sampler chain
+        llama_sampler_chain_add(chain, grammar_sampler);
+    }
+
+    llama_sampler_chain_add(chain, llama_sampler_init_top_k(config.top_k));
+    llama_sampler_chain_add(chain, llama_sampler_init_top_p(config.top_p, 1));
+    llama_sampler_chain_add(chain, llama_sampler_init_min_p(config.min_p, 1));
+    llama_sampler_chain_add(chain, llama_sampler_init_temp(config.temp));
+    llama_sampler_chain_add(chain, llama_sampler_init_dist(config.seed));
+    return chain;
+}
+
 void
 Model::initialize_context(const ModelConfig& model_config)
 {
@@ -229,36 +276,10 @@ Model::initialize_context(const ModelConfig& model_config)
         }
     }
 
-    sampler_ = llama_sampler_chain_init(llama_sampler_chain_default_params());
-
-    if (!model_config.grammar.empty()) {
-        llama_sampler* grammar_sampler =
-          llama_sampler_init_grammar(weights_->get_vocab(),
-                                     model_config.grammar.c_str(),
-                                     model_config.grammar_root.c_str());
-        if (grammar_sampler == nullptr) {
-            llama_sampler_free(sampler_);
-            sampler_ = nullptr;
-            throw ModelError("failed to parse GBNF grammar (root rule '" +
-                             model_config.grammar_root + "')");
-        }
-        // Add grammar before the rest of the sampler chain
-        llama_sampler_chain_add(sampler_, grammar_sampler);
-        // Keep a non-owning reference so we can reset this sampler between
-        // turns
-        grammar_sampler_ = grammar_sampler;
-    }
-
-    llama_sampler_chain_add(sampler_,
-                            llama_sampler_init_top_k(model_config.top_k));
-    llama_sampler_chain_add(sampler_,
-                            llama_sampler_init_top_p(model_config.top_p, 1));
-    llama_sampler_chain_add(sampler_,
-                            llama_sampler_init_min_p(model_config.min_p, 1));
-    llama_sampler_chain_add(sampler_,
-                            llama_sampler_init_temp(model_config.temp));
-    llama_sampler_chain_add(sampler_,
-                            llama_sampler_init_dist(model_config.seed));
+    // grammar_sampler_ is a non-owning reference into the chain, kept so the
+    // grammar can be reset between turns
+    sampler_ =
+      init_sampler_chain(weights_->get_vocab(), model_config, grammar_sampler_);
 }
 
 std::vector<llama_token>
